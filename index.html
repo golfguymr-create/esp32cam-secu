@@ -1,0 +1,200 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ระบบความปลอดภัยห้องพัก ESP32</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#e8f1fb;color:#10305c;font-family:'Segoe UI',Tahoma,sans-serif;line-height:1.5}
+main{max-width:420px;margin:auto;padding:16px 16px 96px}
+h1{font-size:22px;margin:4px 0 14px;text-align:center}
+[hidden]{display:none!important}
+button,input{font:inherit}
+button{border:0;border-radius:12px;padding:14px;font-weight:700;cursor:pointer;background:#fff;color:#10305c}
+button:focus-visible,input:focus-visible{outline:3px solid #f59e0b}
+.row{display:flex;gap:8px}.row>*{flex:1;min-width:0}
+.on{background:#1565c0;color:#fff}
+#status{border-radius:16px;padding:22px 14px;margin:12px 0;text-align:center;background:#d7f0dc;color:#14532d}
+#status b{display:block;font-size:22px}
+#status.home{background:#e5e7eb;color:#374151}
+#status.alarm{background:#c62828;color:#fff}
+.full{width:100%;margin-bottom:12px}
+.cam{background:#111c2e;color:#bcd7ff;border-radius:14px;aspect-ratio:4/3;display:flex;align-items:center;justify-content:center;text-align:center;overflow:hidden;margin-bottom:8px}
+.cam img{width:100%;height:100%;object-fit:contain}
+input{border:1px solid #9bb8dd;border-radius:12px;padding:12px}
+.row .small{flex:0 0 auto}
+.test{background:none;border:2px dashed #7b9cc8;margin-top:16px}
+li{background:#fff;border-radius:10px;padding:12px;margin-bottom:8px;list-style:none}
+li.alert{border-left:5px solid #c62828}
+li small{display:block;color:#52688a}
+ul{padding:0}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:12px}
+figure{margin:0;background:#fff;border-radius:12px;overflow:hidden}
+figure img{width:100%;aspect-ratio:4/3;object-fit:cover;display:block}
+figcaption{padding:6px 8px;font-size:12px}
+figcaption button{padding:4px 8px;margin-left:6px;background:#fde8e8;color:#a11}
+nav{position:fixed;bottom:0;left:0;right:0;max-width:420px;margin:auto;padding:8px;background:#fff;box-shadow:0 -2px 8px #0002}
+</style>
+</head>
+<body>
+<main>
+<section id="home">
+  <h1>ระบบความปลอดภัยห้องพัก</h1>
+  <div class="row">
+    <button id="bAway" onclick="setMode('away')">ออกจากห้อง<br><small>เฝ้าระวัง</small></button>
+    <button id="bHome" onclick="setMode('home')">อยู่ห้อง<br><small>ปิดเฝ้าระวัง</small></button>
+  </div>
+  <div id="status" role="status"><b id="sTitle"></b><span id="sText"></span></div>
+  <button id="bDismiss" class="full on" onclick="dismiss()">นี่คือฉันเอง ปิดการแจ้งเตือน</button>
+  <div class="cam">
+    <span id="camMsg">ยังไม่ได้เชื่อมต่อกล้อง<br>ใส่ที่อยู่กล้องด้านล่าง</span>
+    <img id="camImg" alt="ภาพสดจากกล้อง" hidden>
+  </div>
+  <div class="row">
+    <input id="camUrl" aria-label="ที่อยู่กล้อง" placeholder="http://192.168.1.50:81/stream">
+    <button class="small on" onclick="connectCam()">เชื่อมต่อ</button>
+  </div>
+  <button class="full" onclick="takePhoto('ถ่ายเอง')" style="margin-top:8px">ถ่ายภาพตอนนี้</button>
+  <button class="full test" onclick="motionDetected()">ทดลอง: จำลองว่ามีคนเข้าห้อง</button>
+</section>
+<section id="logs" hidden>
+  <h1>ประวัติการแจ้งเตือน</h1>
+  <ul id="list"></ul>
+  <button class="full" onclick="clearLogs()">ล้างประวัติ</button>
+</section>
+<section id="photos" hidden>
+  <h1>ภาพย้อนหลัง</h1>
+  <p id="noPhoto">ยังไม่มีภาพ กด "ถ่ายภาพตอนนี้" ที่หน้าแรก</p>
+  <div id="grid" class="grid"></div>
+  <button class="full" onclick="clearPhotos()">ลบภาพทั้งหมด</button>
+</section>
+</main>
+<nav class="row">
+  <button id="nHome" class="on" onclick="go('home')">หน้าแรก</button>
+  <button id="nPhotos" onclick="go('photos')">ภาพย้อนหลัง</button>
+  <button id="nLogs" onclick="go('logs')">ประวัติ</button>
+</nav>
+<script>
+const $ = id => document.getElementById(id);
+function load(k, d){ try{ return JSON.parse(localStorage.getItem(k)) ?? d }catch(e){ return d } }
+function save(k, v){ try{ localStorage.setItem(k, JSON.stringify(v)) }catch(e){} }
+
+let mode = load('mode','away'), alarm = load('alarm',false), logs = load('logs',[]);
+
+function addLog(text, alert){
+  logs.unshift({text, alert, time:new Date().toLocaleString('th-TH',{dateStyle:'medium',timeStyle:'short'})});
+  logs = logs.slice(0,50);
+  save('logs',logs);
+  renderLogs();
+}
+function renderLogs(){
+  $('list').replaceChildren(...(logs.length ? logs : [{text:'ยังไม่มีเหตุการณ์',time:''}]).map(l=>{
+    const li = document.createElement('li'), t = document.createElement('small');
+    li.textContent = l.text; t.textContent = l.time;
+    if(l.alert) li.className = 'alert';
+    li.append(t); return li;
+  }));
+}
+function render(){
+  $('bAway').className = mode==='away' ? 'on' : '';
+  $('bHome').className = mode==='home' ? 'on' : '';
+  $('status').className = alarm ? 'alarm' : mode;
+  $('sTitle').textContent = alarm ? 'พบการเคลื่อนไหว!' : mode==='away' ? 'กำลังเฝ้าระวัง' : 'ปิดเฝ้าระวัง';
+  $('sText').textContent = alarm ? 'ตรวจดูกล้อง ถ้าเป็นคุณให้กดปุ่มด้านล่าง' : mode==='away' ? 'จะแจ้งเตือนเมื่อมีคนเข้าห้อง' : 'คุณอยู่ห้อง ระบบจะไม่แจ้งเตือน';
+  $('bDismiss').hidden = !alarm;
+  save('mode',mode); save('alarm',alarm);
+}
+function setMode(m){
+  if(m===mode) return;
+  mode = m;
+  if(m==='home') alarm = false;
+  addLog(m==='away' ? 'เปิดการเฝ้าระวัง' : 'ปิดการเฝ้าระวัง (อยู่ห้อง)');
+  render();
+}
+// เรียกฟังก์ชันนี้เมื่อเซ็นเซอร์ตรวจพบการเคลื่อนไหว
+function motionDetected(){
+  if(mode!=='away'){ $('sText').textContent = 'โหมดอยู่ห้อง จึงไม่แจ้งเตือน'; return; }
+  if(alarm) return;
+  alarm = true;
+  addLog('ตรวจพบการเคลื่อนไหว มีคนเข้าห้อง', true);
+  render();
+  takePhoto('มีการเคลื่อนไหว');
+}
+function dismiss(){ alarm = false; addLog('ยืนยันตัวตนแล้ว ปิดการแจ้งเตือน'); render(); }
+function clearLogs(){ logs = []; save('logs',logs); renderLogs(); }
+function go(p){
+  for(const [id,nav] of [['home','nHome'],['photos','nPhotos'],['logs','nLogs']]){
+    $(id).hidden = p!==id;
+    $(nav).className = p===id ? 'on' : '';
+  }
+}
+let photos = load('photos',[]);
+const now = () => new Date().toLocaleString('th-TH',{dateStyle:'medium',timeStyle:'medium'});
+
+// เก็บได้สูงสุด 12 ภาพ ถ้าพื้นที่เต็มจะลบภาพเก่าสุด
+function storePhotos(){
+  photos = photos.slice(0,12);
+  while(photos.length){
+    try{ localStorage.setItem('photos',JSON.stringify(photos)); return; }
+    catch(e){ if(photos.length===1) return; photos.pop(); }
+  }
+  save('photos',photos);
+}
+function addPhoto(src, label){
+  photos.unshift({src, label, time:now()});
+  storePhotos(); renderPhotos();
+}
+function mockPhoto(){
+  const c = document.createElement('canvas'); c.width=320; c.height=240;
+  const x = c.getContext('2d');
+  x.fillStyle='#111c2e'; x.fillRect(0,0,320,240);
+  x.fillStyle='#bcd7ff'; x.font='22px sans-serif'; x.textAlign='center';
+  x.fillText('ภาพจำลอง (ไม่มีกล้อง)',160,125);
+  return c.toDataURL('image/jpeg',0.7);
+}
+async function takePhoto(label){
+  const cam = load('cam','');
+  if(!cam){ addPhoto(mockPhoto(), label); notice('บันทึกภาพจำลองแล้ว'); return; }
+  try{
+    // ตัวอย่าง CameraWebServer ให้ภาพนิ่งที่ http://IP/capture
+    const u = new URL(cam);
+    const res = await fetch(u.protocol+'//'+u.hostname+'/capture?t='+Date.now(), {signal:AbortSignal.timeout(8000)});
+    if(!res.ok) throw new Error();
+    const blob = await res.blob();
+    const reader = new FileReader();
+    reader.onload = () => { addPhoto(reader.result, label); notice('บันทึกภาพแล้ว'); };
+    reader.readAsDataURL(blob);
+  }catch(e){ notice('ถ่ายภาพไม่สำเร็จ ตรวจการเชื่อมต่อกล้อง'); }
+}
+function notice(t){ $('sText').textContent = t; }
+function renderPhotos(){
+  $('noPhoto').hidden = photos.length>0;
+  $('grid').replaceChildren(...photos.map((p,i)=>{
+    const f = document.createElement('figure'), img = document.createElement('img');
+    const cap = document.createElement('figcaption'), del = document.createElement('button');
+    img.src = p.src; img.alt = p.label;
+    img.onclick = () => img.requestFullscreen?.();
+    cap.textContent = p.label+' · '+p.time;
+    del.textContent = 'ลบ';
+    del.onclick = () => { photos.splice(i,1); storePhotos(); renderPhotos(); };
+    cap.append(del); f.append(img,cap); return f;
+  }));
+}
+function clearPhotos(){ photos = []; save('photos',photos); renderPhotos(); }
+function connectCam(){
+  const url = $('camUrl').value.trim();
+  if(!url) return;
+  const img = $('camImg');
+  img.hidden = true; $('camMsg').hidden = false;
+  $('camMsg').textContent = 'กำลังเชื่อมต่อ…';
+  img.onload = () => { img.hidden = false; $('camMsg').hidden = true; save('cam',url); };
+  img.onerror = () => { img.hidden = true; $('camMsg').hidden = false; $('camMsg').textContent = 'เชื่อมต่อไม่ได้ ตรวจที่อยู่กล้องและ Wi-Fi'; };
+  img.src = url;
+}
+render(); renderLogs(); renderPhotos();
+$('camUrl').value = load('cam','');
+if($('camUrl').value) connectCam();
+</script>
+</body>
+</html>
